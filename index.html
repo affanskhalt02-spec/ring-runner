@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Ring Runner</title>
+<meta name="claude:search" content="A one-tap arcade game. Your ship circles a planet, and you tap or press space to hop between two orbits, grabbing stars and dodging spiked mines. It speeds up as your score climbs.">
+<style>
+:root{box-sizing:border-box;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px);--bg:#e8ecff;--ink:#1d1b4b;--ring:#a6add9;--planet:#5b4bd6;--ship:#0b7f86;--star:#c77700;--mine:#d12f5c;color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#171436;--ink:#eef0ff;--ring:#48437f;--planet:#7d6cf2;--ship:#5ce1e6;--star:#ffc857;--mine:#ff5d8f;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#171436;--ink:#eef0ff;--ring:#48437f;--planet:#7d6cf2;--ship:#5ce1e6;--star:#ffc857;--mine:#ff5d8f;color-scheme:dark}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.4 ui-rounded,"SF Pro Rounded",system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;touch-action:manipulation;user-select:none;-webkit-user-select:none;text-align:center}
+h1{margin:0;font-size:1.6rem}
+p{margin:0;min-height:2.8em;padding:0 16px}
+canvas{width:min(94vw,70vh,560px);aspect-ratio:1;touch-action:none;cursor:pointer}
+button,select{font:inherit;font-weight:700;border:2px solid var(--ring);border-radius:14px;background:var(--bg);color:var(--ink);padding:10px 18px;min-height:48px;cursor:pointer}
+#menu{position:fixed;inset:0;background:var(--bg);display:flex;overflow:auto;z-index:2}
+#menu[hidden]{display:none}
+.box{margin:auto;display:flex;flex-direction:column;gap:10px;width:min(84vw,320px);padding:24px 0}
+#go{background:var(--planet);border-color:var(--planet);color:#fff;font-size:1.3rem}
+label{display:flex;justify-content:space-between;align-items:center;min-height:40px}
+input{width:24px;height:24px}
+summary{cursor:pointer;min-height:36px}
+</style>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#171436">
+<meta name="apple-mobile-web-app-capable" content="yes">
+</head>
+<body>
+<h1>Ring Runner</h1>
+<canvas id="c" aria-label="Game area. Tap or press space to switch orbits." tabindex="0"></canvas>
+<p id="msg" aria-live="polite"></p>
+<button id="pause">Pause</button>
+<div id="menu"><div class="box">
+<h1 id="head">Ring Runner</h1><p id="info">Hop between orbits. Stay alive.</p>
+<button id="go">Start game</button>
+<button id="quit" hidden>End run</button>
+<details><summary>How to play</summary><p>Tap or press space to switch orbits. Stars score points, and chains multiply them. Dodge spiked mines. A ring gives a shield, and a diamond slows time.</p></details>
+<details><summary>Settings</summary>
+<label>Sound<input type="checkbox" id="sound"></label>
+<label>Vibration<input type="checkbox" id="buzz"></label>
+<label>Screen shake<input type="checkbox" id="shk"></label>
+<label>Difficulty<select id="diff"><option value="0.8">Relaxed</option><option value="1">Normal</option><option value="1.25">Hard</option></select></label>
+<button id="clear">Reset best scores</button></details>
+</div></div>
+<script>
+const c=document.getElementById('c'),g=c.getContext('2d'),msg=document.getElementById('msg');
+const TAU=Math.PI*2,S=600,M=S/2,RADII=[150,255];
+let state='ready',a,r,lane,items,nextAt,score,best=0,lastLane,endedAt=0,last=0;
+const $=id=>document.getElementById(id);
+let cfg={sound:true,buzz:true,shk:!matchMedia('(prefers-reduced-motion:reduce)').matches,diff:'1'},mode='1',slow=0;
+try{Object.assign(cfg,JSON.parse(localStorage.getItem('ringCfg')))}catch(e){}
+function loadBest(){best=0;try{best=+localStorage.getItem('ringBest'+mode)||0}catch(e){}}
+function save(){try{localStorage.setItem('ringCfg',JSON.stringify(cfg))}catch(e){}}
+c.width=c.height=S;
+let combo=0,shield=false,safe=0,level=1,bits=[],shake=0,ac;
+const calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
+function beep(f,d=.08,type='sine'){if(!cfg.sound)return;try{ac=ac||new AudioContext();ac.resume();const o=ac.createOscillator(),v=ac.createGain();o.type=type;o.frequency.value=f;v.gain.setValueAtTime(.12,ac.currentTime);v.gain.exponentialRampToValueAtTime(.001,ac.currentTime+d);o.connect(v).connect(ac.destination);o.start();o.stop(ac.currentTime+d)}catch(e){}}
+function burst(x,y,color){for(let i=0;i<14;i++){const q=Math.random()*TAU,s=80+Math.random()*180;bits.push({x:M+x,y:M+y,vx:Math.cos(q)*s,vy:Math.sin(q)*s,life:.6,color})}}
+
+function reset(){a=-Math.PI/2;lane=1;r=RADII[1];items=[];nextAt=a+2.2;score=0;lastLane=1;combo=0;shield=false;safe=0;level=1;bits=[];slow=0;mode=cfg.diff;loadBest()}
+function say(t){msg.textContent=t}
+function say(t){msg.textContent=t}
+function menu(head,info,go){$('head').textContent=head;$('info').textContent=info;$('go').textContent=go;$('quit').hidden=state!=='paused';$('menu').hidden=false}
+function tap(){if(state==='play'){lane=1-lane;beep(300,.05)}}
+function start(){
+  if(state==='over'&&performance.now()-endedAt<500)return;
+  if(state!=='paused')reset();
+  state='play';$('menu').hidden=true;$('go').blur();beep(520);say('Chain stars for combos.');
+}
+function pause(){if(state==='play'){state='paused';menu('Paused','Score '+score,'Resume')}}
+$('go').onclick=start;$('pause').onclick=pause;
+$('quit').onclick=()=>{state='ready';reset();menu('Ring Runner','Hop between orbits. Stay alive.','Start game')};
+for(const k of ['sound','buzz','shk']){$(k).checked=cfg[k];$(k).onchange=e=>{cfg[k]=e.target.checked;save()}}
+$('diff').value=cfg.diff;
+$('diff').onchange=e=>{cfg.diff=e.target.value;save();if(state!=='paused')reset()};
+$('clear').onclick=()=>{try{for(const m of ['0.8','1','1.25'])localStorage.removeItem('ringBest'+m)}catch(e){}best=0;$('clear').textContent='Best scores cleared'};
+addEventListener('pointerdown',e=>{if(!e.target.closest('button,#menu')){e.preventDefault();tap()}});
+addEventListener('keydown',e=>{
+  if(e.code==='Escape')pause();
+  if(e.target.closest('button,select,input,summary'))return;
+  if(e.code==='Space'){e.preventDefault();if(!e.repeat)tap()}
+});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)pause()});
+
+function update(dt){
+  slow-=dt;
+  a+=Math.min(3.2,1.6+score*.025)*mode*(slow>0?.6:1)*dt;
+  r+=Math.sign(RADII[lane]-r)*Math.min(Math.abs(RADII[lane]-r),900*dt);
+  while(nextAt<a+5){
+    const roll=Math.random(),mine=roll<.65,gift=roll>.94?(Math.random()<.5?1:2):0;
+    lastLane=Math.random()<.6?1-lastLane:lastLane;
+    items.push({a:nextAt,lane:lastLane,mine,gift});
+    nextAt+=Math.max(.8,1.4-score*.01)+Math.random()*.4;
+  }
+  const x=Math.cos(a)*r,y=Math.sin(a)*r;
+  safe-=dt;
+  items=items.filter(o=>{
+    const R=RADII[o.lane];
+    if(Math.hypot(x-Math.cos(o.a)*R,y-Math.sin(o.a)*R)<(o.mine?27:36)){
+      const ox=Math.cos(o.a)*R,oy=Math.sin(o.a)*R;
+      if(o.mine){
+        if(safe>0)return true;
+        shake=.3;burst(ox,oy,'mine');
+        if(shield){shield=false;safe=.8;beep(180,.2,'square');return false}
+        end();return true;
+      }
+      if(o.gift===2){slow=4;burst(ox,oy,'star');beep(440,.4)}
+      else if(o.gift){shield=true;burst(ox,oy,'ship');beep(660,.25,'triangle')}
+      else{combo++;score+=Math.min(combo,5);burst(ox,oy,'star');beep(600+Math.min(combo,8)*80,.12,'triangle')}
+      return false;
+    }
+    if(a-o.a>.6){if(o.mine)score++;else if(!o.gift)combo=0;return false}
+    return true;
+  });
+  const now=1+Math.floor(score/30);
+  if(state==='play'&&now>level){level=now;say('Level '+level+'. Faster now!');beep(880,.3)}
+}
+function end(){
+  if(state==='over')return;
+  state='over';endedAt=performance.now();beep(110,.5,'sawtooth');try{if(cfg.buzz)navigator.vibrate(150)}catch(e){}
+  const record=score>best;
+  if(record){best=score;try{localStorage.setItem('ringBest'+mode,best)}catch(e){}}
+  say('');menu(record?'New best!':'Game over','You scored '+score+' and reached level '+level+'.','Play again');
+}
+function shape(x,y,points,outer,inner,turn){
+  g.beginPath();
+  for(let i=0;i<points*2;i++){
+    const q=turn+i*Math.PI/points,d=i%2?inner:outer;
+    g.lineTo(x+Math.cos(q)*d,y+Math.sin(q)*d);
+  }
+  g.closePath();g.fill();
+}
+function disc(x,y,d){g.beginPath();g.arc(x,y,d,0,TAU);g.fill()}
+function draw(t){
+  const css=getComputedStyle(document.documentElement),col=n=>css.getPropertyValue('--'+n);
+  g.clearRect(0,0,S,S);g.save();
+  if(shake>0&&cfg.shk)g.translate((Math.random()-.5)*shake*40,(Math.random()-.5)*shake*40);
+  g.strokeStyle=col('ring');g.lineWidth=4;
+  for(const R of RADII){g.beginPath();g.arc(M,M,R,0,TAU);g.stroke()}
+  g.fillStyle=col('planet');disc(M,M,88);
+  g.fillStyle='#fff';g.textAlign='center';g.textBaseline='middle';
+  g.font='bold 64px system-ui';g.fillText(score,M,M-8);
+  g.font='20px system-ui';g.fillText('best '+best,M,M+38);
+  g.fillText(combo>1?'combo x'+Math.min(combo,5):'level '+level,M,M-52);
+  for(const o of items){
+    const x=M+Math.cos(o.a)*RADII[o.lane],y=M+Math.sin(o.a)*RADII[o.lane];
+    g.fillStyle=col(o.mine?'mine':'star');
+    if(o.gift===2){g.fillStyle=col('ship');shape(x,y,2,24,11,-Math.PI/2)}
+    else if(o.gift){g.strokeStyle=col('ship');g.lineWidth=6;g.beginPath();g.arc(x,y,17,0,TAU);g.stroke()}
+    else if(o.mine){shape(x,y,8,22,11,t/600);disc(x,y,13)}else shape(x,y,5,22,10,-Math.PI/2);
+  }
+  g.fillStyle=col('ship');
+  for(let i=6;i>0;i--){g.globalAlpha=.5-i*.07;disc(M+Math.cos(a-i*.07)*r,M+Math.sin(a-i*.07)*r,15-i*1.5)}
+  g.globalAlpha=1;
+  const x=M+Math.cos(a)*r,y=M+Math.sin(a)*r,h=a+Math.PI/2;
+  g.beginPath();
+  for(const [q,d] of [[0,24],[2.5,19],[Math.PI,7],[-2.5,19]])g.lineTo(x+Math.cos(h+q)*d,y+Math.sin(h+q)*d);
+  g.closePath();g.fill();
+  if(shield||safe>0){g.strokeStyle=col('ship');g.lineWidth=3;g.beginPath();g.arc(x,y,34,0,TAU);g.stroke()}
+  for(const p of bits){g.globalAlpha=Math.max(0,p.life/.6);g.fillStyle=col(p.color);disc(p.x,p.y,4)}
+  g.globalAlpha=1;g.restore();
+}
+function frame(t){
+  const dt=Math.min(.033,(t-last)/1000||0);last=t;
+  if(state==='play')update(dt);
+  shake=Math.max(0,shake-dt);
+  for(const p of bits){p.x+=p.vx*dt;p.y+=p.vy*dt;p.life-=dt}
+  bits=bits.filter(p=>p.life>0);
+  draw(t);requestAnimationFrame(frame);
+}
+reset();requestAnimationFrame(frame);
+</script>
+<script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js')</script>
+</body>
+</html>
